@@ -40,6 +40,31 @@ describe("Indent Guide captured measurement patch ownership", () => {
     expect(lumine.views.getView(editor).querySelector(".indent-guide-layer")).toBeNull();
   });
 
+  it("removes the empty guide layer when deferred computation is retired", async () => {
+    const element = lumine.views.getView(editor);
+    await conditionPromise(
+      () => component.visible && component.hasInitialMeasurements,
+      "editor measurements",
+    );
+
+    main.deactivate();
+    main.removeGuides(element);
+    spyOn(main, "updateAllEditors");
+    main.activate();
+    expect(element.querySelector(".indent-guide-layer")).toBeNull();
+
+    let now = performance.now();
+    const clock = spyOn(performance, "now").and.callFake(() => (now += 5));
+    try {
+      main.updateGuide(editor, element);
+    } finally {
+      clock.and.callThrough();
+    }
+    expect(element.querySelector(".indent-guide-layer")?.childElementCount).toBe(0);
+    main.deactivate();
+    expect(element.querySelector(".indent-guide-layer")).toBeNull();
+  });
+
   it("preserves a newer foreign measurement descriptor while retiring its old delegated wrapper", async () => {
     const flush = component.updateSyncAfterMeasuringContent;
     const foreign = (...args) => flush(...args);
