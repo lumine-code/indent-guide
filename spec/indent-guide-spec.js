@@ -73,6 +73,33 @@ describe("indent-guide", () => {
       expect(computeGuides([0, 0, 0])).toEqual([]);
     });
 
+    it("resolves one blank run for a whole column of offscreen cursors", () => {
+      const count = 1000;
+      const cursors = Array.from({ length: count }, (_, index) => ({
+        row: index + 1,
+        level: index % 2,
+      }));
+      for (const visible of [0, count + 1]) {
+        let reads = 0;
+        const guides = getGuides(visible, visible, count + 1, cursors, (row) => {
+          reads++;
+          return row === 0 || row === count + 1 ? 2 : null;
+        });
+        expect(guides.map((guide) => guide.active)).toEqual([true, true]);
+        expect(reads).toBeLessThanOrEqual(count + 2);
+      }
+    });
+
+    it("measures cursor indentation only for blocks reaching the viewport", () => {
+      const cursorLevel = jasmine.createSpy("cursorLevel").and.returnValue(1);
+      const cursors = [0, 3, 6].map((row) => ({ row, column: 4 }));
+      const guides = getGuides(3, 3, 6, cursors, indentFnFor([2, 1, 0, 2, 0, 1, 2]), {
+        cursorLevel,
+      });
+      expect(cursorLevel).toHaveBeenCalledOnceWith(3, 4, { deadline: Infinity, signal: undefined });
+      expect(guides.map((guide) => guide.active)).toEqual([false, true]);
+    });
+
     for (const [firstRow, secondRow] of [
       [2, 10],
       [20, 100],
@@ -236,6 +263,70 @@ describe("indent-guide", () => {
       mainModule.updateGuide(editor, element);
       expect(element.pixelPositionAfterBlocksForScreenRow).toHaveBeenCalled();
       expect(element.querySelectorAll(".indent-guide").length).toBeGreaterThan(0);
+    });
+
+    it("reuses projected cursor heads independently across split views", async () => {
+      lumine.config.set("indent-guide.cursorAwareActive", true);
+      const editor = await lumine.workspace.open();
+      editor.setTabLength(2);
+      editor.setText("root\n    one\n    two\ntail\n");
+      const ranges = [
+        [
+          [1, 0],
+          [1, 4],
+        ],
+        [
+          [2, 0],
+          [2, 4],
+        ],
+      ];
+      editor.setSelectedBufferRanges(ranges, { autoscroll: false });
+      const sibling = editor.copy();
+      lumine.workspace.paneForItem(editor).splitRight({ items: [sibling] });
+      sibling.setSelectedBufferRanges(ranges, { reversed: true, autoscroll: false });
+      const element = editor.getElement();
+      const other = sibling.getElement();
+      const active = (view) => view.querySelector(".indent-guide-active")?.getAttribute("depth");
+      await waitUntil(() => {
+        mainModule.updateGuide(editor, element);
+        mainModule.updateGuide(sibling, other);
+        return active(element) === "1" && active(other) === "0";
+      });
+
+      const read = spyOn(editor, "getCursorBufferPositions").and.callThrough();
+      const project = spyOn(editor.displayLayer, "translateBufferPositions").and.callThrough();
+      mainModule.updateGuide(editor, element);
+      mainModule.updateGuide(editor, element);
+      expect(read).not.toHaveBeenCalled();
+      expect(project).not.toHaveBeenCalled();
+
+      const previous = mainModule.owner.tasks.get(editor);
+      editor.setSelectedBufferRanges(ranges, { reversed: true, autoscroll: false });
+      mainModule.updateGuide(editor, element);
+      expect(previous.controller.signal.aborted).toBeTrue();
+      expect(read).toHaveBeenCalledTimes(1);
+      await waitUntil(() => active(element) === "0");
+      sibling.destroy();
+      expect(mainModule.owner.tasks.has(sibling)).toBeFalse();
+      expect(mainModule.owner.tasks.has(editor)).toBeTrue();
+    });
+
+    it("reprojects cached cursor positions after a fold changes the screen mapping", async () => {
+      const editor = await lumine.workspace.open();
+      editor.setText("root\n  a\n  b\n  c\ntail\n");
+      editor.setCursorBufferPosition([3, 2]);
+      const element = editor.getElement();
+      await renderGuides(editor, element);
+      const before = mainModule.owner.tasks.get(editor);
+      editor.foldBufferRange([
+        [0, 4],
+        [2, 3],
+      ]);
+      mainModule.updateGuide(editor, element);
+      expect(before.controller.signal.aborted).toBeTrue();
+      const after = mainModule.owner.tasks.get(editor);
+      expect(after.cursors.positions[0].row).toBe(editor.getCursorScreenPosition().row);
+      expect(after.cursors.positions[0].row).toBe(1);
     });
 
     it("keeps guide segments out of block decorations", async () => {
