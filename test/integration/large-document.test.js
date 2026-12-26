@@ -1,27 +1,30 @@
-const { getGuides } = require("../lib/guides");
-const IndentCache = require("../lib/indent-cache");
+const { describe, it, beforeEach, afterEach } = require("node:test");
+const assert = require("node:assert/strict");
+const { getGuides } = require("../../lib/guides");
+const IndentCache = require("../../lib/indent-cache");
 const { TextEditor } = require("lumine");
 
 describe("bounded indentation analysis", () => {
-  beforeEach(() => jasmine.useRealClock());
-
   it("builds only the visible depths of an enormous indent without recursion", () => {
     const guides = getGuides(0, 2, 2, [{ row: 1, level: Infinity }], () => 1000000, {
       minColumn: 9990,
       maxColumn: 10000,
     });
-    expect(guides.length).toBe(11);
-    expect(guides[0].point.column).toBe(9990);
-    expect(guides.at(-1).point.column).toBe(10000);
-    expect(guides.every((guide) => guide.stack && !guide.active)).toBeTrue();
+    assert.equal(guides.length, 11);
+    assert.equal(guides[0].point.column, 9990);
+    assert.equal(guides.at(-1).point.column, 10000);
+    assert.equal(
+      guides.every((guide) => guide.stack && !guide.active),
+      true,
+    );
   });
 
   it("does not connect active blocks across a fractional indent outside the viewport", () => {
     const values = [1, 0.5, 1, 1, 1];
     const guides = getGuides(3, 4, 4, [{ row: 0, level: Infinity }], (row) => values[row]);
-    expect(guides.length).toBe(1);
-    expect(guides[0].stack).toBeFalse();
-    expect(guides[0].active).toBeFalse();
+    assert.equal(guides.length, 1);
+    assert.equal(guides[0].stack, false);
+    assert.equal(guides[0].active, false);
   });
 
   it("yields and cancels while resolving an offscreen blank run without retaining its rows", async () => {
@@ -38,27 +41,29 @@ describe("bounded indentation analysis", () => {
       },
       { minColumn: 0, maxColumn: 20, budgetMs: 1, signal: controller.signal },
     );
-    expect(typeof pending.then).toBe("function");
+    assert.equal(typeof pending.then, "function");
     controller.abort();
-    await expectAsync(pending).toBeRejected();
-    expect(reads).toBeLessThan(10000000);
+    await assert.rejects(pending);
+    assert.ok(reads < 10000000);
   });
 
-  it("measures long indentation in bounded chunks and cancels retired reads", async () => {
+  it("measures long indentation in bounded chunks and cancels retired reads", async (t) => {
     const editor = new TextEditor({ tabLength: 4 });
     try {
       editor.setText(" ".repeat(200000) + "x\n");
       const cache = new IndentCache(editor);
       cache.prepare();
-      spyOn(editor, "lineTextForBufferRow").and.throwError("whole row");
+      t.mock.method(editor, "lineTextForBufferRow", () => {
+        throw new Error("whole row");
+      });
       const controller = new AbortController();
       const pending = cache.read(0, { deadline: performance.now() - 1, signal: controller.signal });
-      expect(typeof pending.then).toBe("function");
+      assert.equal(typeof pending.then, "function");
       controller.abort();
-      await expectAsync(pending).toBeRejected();
-      expect(await cache.read(0, { deadline: performance.now() + 1 })).toBe(50000);
-      expect(cache.cursorLevel(0, 200000)).toBe(50000);
-      expect(cache.pages.size).toBe(1);
+      await assert.rejects(pending);
+      assert.equal(await cache.read(0, { deadline: performance.now() + 1 }), 50000);
+      assert.equal(cache.cursorLevel(0, 200000), 50000);
+      assert.equal(cache.pages.size, 1);
     } finally {
       editor.destroy();
     }
@@ -68,11 +73,10 @@ describe("bounded indentation analysis", () => {
 describe("viewport indentation geometry", () => {
   let main, editor, element;
   beforeEach(async () => {
-    jasmine.useRealClock();
     await lumine.packages.activatePackage("language-text");
     const workspace = lumine.workspace.getElement();
     workspace.style.height = "600px";
-    jasmine.attachToDOM(workspace);
+    globalThis.attachToDOM(workspace);
     main = (await lumine.packages.activatePackage("indent-guide")).mainModule;
     editor = await lumine.workspace.open();
     editor.setSoftWrapped(false);
@@ -95,13 +99,13 @@ describe("viewport indentation geometry", () => {
 
   function bounded() {
     const nodes = [...element.querySelectorAll(".indent-guide")];
-    expect(nodes.length).toBeLessThan(100);
+    assert.ok(nodes.length < 100);
     for (const node of nodes) {
-      expect(parseFloat(node.style.top)).toBeGreaterThanOrEqual(0);
-      expect(parseFloat(node.style.left)).toBeGreaterThanOrEqual(0);
-      expect(parseFloat(node.style.left)).toBeLessThanOrEqual(element.getWidth());
-      expect(parseFloat(node.style.top) + parseFloat(node.style.height)).toBeLessThanOrEqual(
-        element.getHeight() + 0.01,
+      assert.ok(parseFloat(node.style.top) >= 0);
+      assert.ok(parseFloat(node.style.left) >= 0);
+      assert.ok(parseFloat(node.style.left) <= element.getWidth());
+      assert.ok(
+        parseFloat(node.style.top) + parseFloat(node.style.height) <= element.getHeight() + 0.01,
       );
     }
   }
@@ -111,9 +115,10 @@ describe("viewport indentation geometry", () => {
     editor.setCursorBufferPosition([1999999, 2]);
     element.setScrollTop(Infinity);
     await ready();
-    expect(element.getScrollTop()).toBeGreaterThan(16000000);
+    assert.ok(element.getScrollTop() > 16000000);
     bounded();
-    expect(element.querySelector(".indent-guide-layer").parentElement).toBe(
+    assert.equal(
+      element.querySelector(".indent-guide-layer").parentElement,
       element.querySelector(".scroll-view"),
     );
   });
@@ -126,15 +131,13 @@ describe("viewport indentation geometry", () => {
     element.setScrollLeft(80000 * editor.getDefaultCharWidth());
     await ready();
     bounded();
-    expect(Number(element.querySelector(".indent-guide").getAttribute("depth"))).toBeGreaterThan(
-      1000,
-    );
+    assert.ok(Number(element.querySelector(".indent-guide").getAttribute("depth")) > 1000);
     editor.setGrammar(lumine.grammars.nullGrammar);
-    expect(element.querySelector(".indent-guide-layer")).toBeNull();
-    expect(main.owner.tasks.has(editor)).toBeFalse();
+    assert.equal(element.querySelector(".indent-guide-layer"), null);
+    assert.equal(main.owner.tasks.has(editor), false);
   });
 
-  it("projects only visible screen rows across a fold spanning most of the document", async () => {
+  it("projects only visible screen rows across a fold spanning most of the document", async (t) => {
     editor.setText("root\n" + "  child\n".repeat(400000) + "  tail\nend\n");
     editor.foldBufferRange([
       [1, 0],
@@ -142,14 +145,16 @@ describe("viewport indentation geometry", () => {
     ]);
     editor.setCursorBufferPosition([400001, 2]);
     element.setScrollTop(Infinity);
-    const read = spyOn(editor, "lineTextForBufferRow").and.throwError("whole row");
+    const read = t.mock.method(editor, "lineTextForBufferRow", () => {
+      throw new Error("whole row");
+    });
     try {
       await ready();
       bounded();
     } finally {
-      read.and.callThrough();
+      read.mock.restore();
     }
-    expect(editor.getScreenLineCount()).toBeLessThan(30);
-    expect(main.owner.indents.get(editor).pages.size).toBeLessThan(5);
+    assert.ok(editor.getScreenLineCount() < 30);
+    assert.ok(main.owner.indents.get(editor).pages.size < 5);
   });
 });

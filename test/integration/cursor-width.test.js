@@ -1,3 +1,5 @@
+const { describe, beforeEach, afterEach, it } = require("node:test");
+const assert = require("node:assert/strict");
 describe("Indent guides at visual tab stops", () => {
   // Processing fixtures use a real grammar; None deliberately disables this package.
   beforeEach(async () => {
@@ -6,11 +8,11 @@ describe("Indent guides at visual tab stops", () => {
 
   let main;
 
-  beforeEach(async () => {
+  beforeEach(async (testContext) => {
     for (const method of ["openExternal", "openPath", "showItemInFolder", "openApplication"])
-      spyOn(lumine.shell, method).and.resolveTo();
-    spyOn(lumine.application, "openWindow").and.resolveTo();
-    jasmine.attachToDOM(lumine.views.getView(lumine.workspace));
+      testContext.mock.method(lumine.shell, method, async () => {});
+    testContext.mock.method(lumine.application, "openWindow", async () => {});
+    globalThis.attachToDOM(lumine.views.getView(lumine.workspace));
     lumine.workspace.getElement().style.height = "600px";
     lumine.config.set("indent-guide.cursorAwareActive", true);
     main = (await lumine.packages.activatePackage("indent-guide")).mainModule;
@@ -40,12 +42,14 @@ describe("Indent guides at visual tab stops", () => {
         main.updateGuide(editor, element);
         return element.querySelectorAll(".indent-guide-layer .indent-guide").length === 2;
       });
-      expect(editor.indentationForBufferRow(2)).toBe(2);
-      expect(element.querySelector(".indent-guide[depth='1']").classList).toContain(
-        "indent-guide-active",
+      assert.equal(editor.indentationForBufferRow(2), 2);
+      assert.ok(
+        element.querySelector(".indent-guide[depth='1']").classList.contains("indent-guide-active"),
       );
-      expect(element.querySelector(".indent-guide[depth='0']").classList).not.toContain(
-        "indent-guide-active",
+      assert.ok(
+        !element
+          .querySelector(".indent-guide[depth='0']")
+          .classList.contains("indent-guide-active"),
       );
     });
   }
