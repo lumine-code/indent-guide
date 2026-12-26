@@ -104,10 +104,9 @@ describe("indent-guide", () => {
       const guides = getGuides(3, 3, 6, cursors, indentFnFor([2, 1, 0, 2, 0, 1, 2]), {
         cursorLevel,
       });
-      assert.deepEqual(
-        cursorLevel.mock.calls.map((call) => call.arguments),
-        [[3, 4, { deadline: Infinity, signal: undefined }]],
-      );
+      assert.deepEqual(globalThis.callArgs(cursorLevel), [
+        [3, 4, { deadline: Infinity, signal: undefined }],
+      ]);
       assert.deepEqual(
         guides.map((guide) => guide.active),
         [false, true],

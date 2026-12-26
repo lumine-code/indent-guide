@@ -36,10 +36,7 @@ describe("Indent Guide captured measurement patch ownership", () => {
     t.mock.method(main, "updateGuide", () => {});
     original.mock.resetCalls();
     assert.doesNotThrow(() => flush("normal"));
-    assert.deepEqual(
-      original.mock.calls.map((call) => call.arguments),
-      [["normal"]],
-    );
+    assert.deepEqual(globalThis.callArgs(original), [["normal"]]);
     assert.equal(main.updateGuide.mock.callCount(), 0);
     assert.equal(lumine.views.getView(editor).querySelector(".indent-guide-layer"), null);
   });
@@ -81,10 +78,7 @@ describe("Indent Guide captured measurement patch ownership", () => {
     );
     original.mock.resetCalls();
     assert.doesNotThrow(() => foreign("normal"));
-    assert.deepEqual(
-      original.mock.calls.map((call) => call.arguments),
-      [["normal"]],
-    );
+    assert.deepEqual(globalThis.callArgs(original), [["normal"]]);
   });
 
   it("does not patch a new editor from an actual copied observer after an earlier callback retires the package", async () => {
