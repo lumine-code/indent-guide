@@ -5,6 +5,31 @@ const IndentCache = require("../../lib/indent-cache");
 const { TextEditor } = require("lumine");
 
 describe("bounded indentation analysis", () => {
+  it("stops at the first row that cannot connect a visible guide to an offscreen cursor", () => {
+    const cursors = [
+      { row: 0, level: 2 },
+      { row: 1_000_000, level: 2 },
+    ];
+    for (const clipped of [false, true]) {
+      let reads = 0;
+      const guides = getGuides(
+        500000,
+        500004,
+        1000000,
+        cursors,
+        (row) => {
+          if (++reads > 7) throw new Error("walked beyond the visible indentation");
+          if (row > 500000 && row < 500004) return 4;
+          if (clipped) return row >= 500000 && row <= 500004 ? 4 : 1;
+          return row === 500000 || row === 500004 ? 0 : 4;
+        },
+        { minColumn: clipped ? 2 : 0, maxColumn: 8 },
+      );
+      assert.equal(guides.length, clipped ? 2 : 4);
+      assert.ok(guides.every((guide) => !guide.stack && !guide.active));
+    }
+  });
+
   it("builds only the visible depths of an enormous indent without recursion", () => {
     const guides = getGuides(0, 2, 2, [{ row: 1, level: Infinity }], () => 1000000, {
       minColumn: 9990,
@@ -96,6 +121,39 @@ describe("viewport indentation geometry", () => {
       return element.querySelectorAll(".indent-guide").length > 0;
     });
   }
+
+  it("keeps compatible guides while recomputing, and retires the pending read on hide", async (t) => {
+    editor.setTabLength(2);
+    editor.setText("    line\n".repeat(300));
+    editor.setCursorBufferPosition([1, 4]);
+    await ready();
+    const previous = [...element.querySelectorAll(".indent-guide")];
+    const cache = main.owner.indents.get(editor);
+    const read = cache.read;
+    const gate = Promise.withResolvers();
+    const pending = t.mock.method(cache, "read", (...args) =>
+      gate.promise.then(() => read(...args)),
+    );
+    const pane = lumine.workspace.paneForItem(editor);
+    try {
+      editor.setCursorBufferPosition([2, 4], { autoscroll: false });
+      main.updateGuide(editor, element);
+      const task = main.owner.tasks.get(editor);
+      assert.ok(pending.mock.callCount() > 0);
+      const current = element.querySelectorAll(".indent-guide");
+      assert.equal(current.length, previous.length);
+      for (const [index, node] of previous.entries()) assert.equal(current[index], node);
+      await lumine.workspace.open();
+      await conditionPromise(() => !editor.component.visible, "the previous tab to hide");
+      assert.ok(task.controller.signal.aborted);
+    } finally {
+      pending.mock.restore();
+      gate.resolve();
+    }
+    pane.activateItem(editor);
+    await conditionPromise(() => main.owner.tasks.get(editor)?.guides, "revealed indent guides");
+    assert.equal(element.querySelectorAll(".indent-guide").length, previous.length);
+  });
 
   function bounded() {
     const nodes = [...element.querySelectorAll(".indent-guide")];

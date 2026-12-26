@@ -11,6 +11,56 @@ describe("Indentation cache", () => {
   });
   afterEach(() => editor.destroy());
 
+  it("uses the measured width for cursors inside long uniform indentation", (t) => {
+    editor.setText(" ".repeat(100000) + "x\n" + "\t".repeat(100000) + "x\n \t  x");
+    const read = cache.prepare();
+    assert.equal(read(0), 25000);
+    assert.equal(read(1), 100000);
+    assert.equal(read(2), 1.5);
+    const measure = t.mock.method(cache, "measure");
+    for (const column of [1, 2001, 4095, 4096, 4097, 81922, 99999]) {
+      assert.equal(cache.cursorLevel(0, column), column / 4);
+      assert.equal(cache.cursorLevel(1, column), column);
+    }
+    assert.equal(measure.mock.callCount(), 0);
+    assert.equal(cache.cursorLevel(2, 1), 0.25);
+    assert.equal(cache.cursorLevel(2, 2), 1);
+  });
+
+  it("keeps cursor widths local to each view across edits, page eviction and undo", () => {
+    editor.setText("x\n".repeat(255) + "\t\tx\n    x\n");
+    const split = new TextEditor({ buffer: editor.getBuffer(), tabLength: 8 });
+    const other = new IndentCache(split, 1);
+    try {
+      const check = (first, second) => {
+        for (const [view, level] of [
+          [cache, first],
+          [other, second],
+        ]) {
+          const read = view.prepare();
+          read(255);
+          read(256);
+          assert.equal(view.cursorLevel(256, 3), level);
+          assert.equal(read(255), 2);
+          assert.equal(view.cursorLevel(255, 1), 1);
+        }
+      };
+      check(0.75, 0.375);
+      editor.getBuffer().setTextInRange(
+        [
+          [256, 0],
+          [256, 4],
+        ],
+        "\t\t\t",
+      );
+      check(3, 3);
+      split.undo();
+      check(0.75, 0.375);
+    } finally {
+      split.destroy();
+    }
+  });
+
   it("keeps blank lines, fractional indentation and mixed tabs equivalent to editor reads", (testContext) => {
     editor.setText("root\n \t child\n  partial\n\t\n\u00a0\n    child");
     const read = cache.prepare();
