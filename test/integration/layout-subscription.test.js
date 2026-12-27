@@ -1,12 +1,12 @@
 const { describe, beforeEach, afterEach, it } = require("node:test");
 const assert = require("node:assert/strict");
-describe("Indent Guide captured measurement patch ownership", () => {
+describe("Indent Guide layout subscription lifetime", () => {
   // Processing fixtures use a real grammar; None deliberately disables this package.
   beforeEach(async () => {
     await lumine.packages.activatePackage("language-text");
   });
 
-  let main, editor, component, original, extras;
+  let main, editor, element, subscribe, extras;
   beforeEach(async (t) => {
     for (const method of ["openPath", "openExternal", "openApplication", "showItemInFolder"])
       t.mock.method(lumine.shell, method, async () => {});
@@ -15,14 +15,11 @@ describe("Indent Guide captured measurement patch ownership", () => {
     lumine.workspace.getElement().style.height = "600px";
     editor = await lumine.workspace.open();
     editor.setText("a\n  b\n    c\nz\n");
-    component = editor.component;
-    original = t.mock.method(component, "updateSyncAfterMeasuringContent");
+    element = editor.getElement();
+    subscribe = t.mock.method(element, "onDidLayoutVisibleLines");
     main = (await lumine.packages.activatePackage("indent-guide")).mainModule;
     extras = [];
-    await conditionPromise(
-      () => component.updateSyncAfterMeasuringContent_,
-      "the actual component patch",
-    );
+    assert.equal(subscribe.mock.callCount(), 1);
   });
   afterEach(async () => {
     for (const resource of extras) resource.dispose();
@@ -30,23 +27,17 @@ describe("Indent Guide captured measurement patch ownership", () => {
     for (const item of lumine.workspace.getTextEditors()) item.destroy();
   });
 
-  it("keeps a retained flush delegated once without rendering guides after retirement", async (t) => {
-    const flush = component.updateSyncAfterMeasuringContent;
+  it("ignores a retained layout callback after retirement", async (t) => {
+    const [notify] = subscribe.mock.calls[0].arguments;
     await lumine.packages.deactivatePackage("indent-guide");
     t.mock.method(main, "updateGuide", () => {});
-    original.mock.resetCalls();
-    assert.doesNotThrow(() => flush("normal"));
-    assert.deepEqual(globalThis.callArgs(original), [["normal"]]);
+    notify();
     assert.equal(main.updateGuide.mock.callCount(), 0);
-    assert.equal(lumine.views.getView(editor).querySelector(".indent-guide-layer"), null);
+    assert.equal(element.querySelector(".indent-guide-layer"), null);
   });
 
   it("removes the empty guide layer when deferred computation is retired", async (t) => {
-    const element = lumine.views.getView(editor);
-    await conditionPromise(
-      () => component.visible && component.hasInitialMeasurements,
-      "editor measurements",
-    );
+    await conditionPromise(() => element.isVisible(), "editor measurements");
 
     main.deactivate();
     main.removeGuides(element);
@@ -66,32 +57,33 @@ describe("Indent Guide captured measurement patch ownership", () => {
     assert.equal(element.querySelector(".indent-guide-layer"), null);
   });
 
-  it("preserves a newer foreign measurement descriptor while retiring its old delegated wrapper", async () => {
-    const flush = component.updateSyncAfterMeasuringContent;
-    const foreign = (...args) => flush(...args);
-    const descriptor = { configurable: true, enumerable: false, writable: true, value: foreign };
-    Object.defineProperty(component, "updateSyncAfterMeasuringContent", descriptor);
+  it("releases only its own layout subscription on deactivation", async (t) => {
+    const own = subscribe.mock.calls[0].result;
+    const dispose = t.mock.method(own, "dispose");
+    const foreign = t.mock.fn();
+    extras.push(element.onDidLayoutVisibleLines(foreign));
     await lumine.packages.deactivatePackage("indent-guide");
-    assert.deepEqual(
-      Object.getOwnPropertyDescriptor(component, "updateSyncAfterMeasuringContent"),
-      descriptor,
-    );
-    original.mock.resetCalls();
-    assert.doesNotThrow(() => foreign("normal"));
-    assert.deepEqual(globalThis.callArgs(original), [["normal"]]);
+    assert.equal(dispose.mock.callCount(), 1);
+    foreign.mock.resetCalls();
+    editor.setText("root\n  child");
+    await conditionPromise(() => foreign.mock.callCount(), "another overlay's layout");
+    assert.equal(element.querySelector(".indent-guide-layer"), null);
   });
 
-  it("does not patch a new editor from an actual copied observer after an earlier callback retires the package", async () => {
+  it("does not subscribe to a new editor after an earlier observer retires the package", async (t) => {
     await lumine.packages.deactivatePackage("indent-guide");
     let armed = false;
+    let subscribeNext;
     extras.push(
-      lumine.workspace.observeTextEditors(() => {
-        if (armed) main.deactivate();
+      lumine.workspace.observeTextEditors((next) => {
+        if (!armed) return;
+        subscribeNext = t.mock.method(next.getElement(), "onDidLayoutVisibleLines");
+        main.deactivate();
       }),
     );
     main = (await lumine.packages.activatePackage("indent-guide")).mainModule;
     armed = true;
-    const next = await lumine.workspace.open();
-    assert.equal(next.component.updateSyncAfterMeasuringContent_, undefined);
+    await lumine.workspace.open();
+    assert.equal(subscribeNext.mock.callCount(), 0);
   });
 });

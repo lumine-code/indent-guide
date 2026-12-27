@@ -207,12 +207,8 @@ describe("indent-guide", () => {
       throw new Error("Timed out waiting for condition");
     }
 
-    async function renderGuides(editor, editorElement) {
-      // The component measures asynchronously; keep updating until guides land.
-      await waitUntil(() => {
-        mainModule.updateGuide(editor, editorElement);
-        return editorElement.querySelector(".indent-guide-layer .indent-guide");
-      });
+    async function renderGuides(editorElement) {
+      await waitUntil(() => editorElement.querySelector(".indent-guide-layer .indent-guide"));
     }
 
     beforeEach(async () => {
@@ -234,7 +230,7 @@ describe("indent-guide", () => {
       const editor = await lumine.workspace.open();
       editor.setText("a\n  b\n    c\n  d\ne\n");
       const editorElement = lumine.views.getView(editor);
-      await renderGuides(editor, editorElement);
+      await renderGuides(editorElement);
 
       const layer = editorElement.querySelector(".indent-guide-layer");
       assert.notEqual(layer, null);
@@ -249,7 +245,7 @@ describe("indent-guide", () => {
         [1, 3],
       ]);
       const editorElement = lumine.views.getView(editor);
-      await renderGuides(editor, editorElement);
+      await renderGuides(editorElement);
 
       const highlights = editorElement.querySelector(".scroll-view .lines > .highlights");
       const selection = highlights.querySelector(".selection .region");
@@ -264,7 +260,7 @@ describe("indent-guide", () => {
       const editor = await lumine.workspace.open();
       editor.setText("a\n  b\n    c\n  d\ne\n");
       const element = lumine.views.getView(editor);
-      await renderGuides(editor, element);
+      await renderGuides(element);
       t.mock.method(element, "pixelPositionForScreenPosition", () => {
         throw new Error("Horizontal measurement");
       });
@@ -337,7 +333,7 @@ describe("indent-guide", () => {
       editor.setText("root\n  a\n  b\n  c\ntail\n");
       editor.setCursorBufferPosition([3, 2]);
       const element = editor.getElement();
-      await renderGuides(editor, element);
+      await renderGuides(element);
       const before = mainModule.owner.tasks.get(editor);
       editor.foldBufferRange([
         [0, 4],
@@ -385,7 +381,7 @@ describe("indent-guide", () => {
       editorElement.style.height = "120px";
       const component = editorElement.component;
       component.didResize();
-      await renderGuides(editor, editorElement);
+      await renderGuides(editorElement);
 
       // With a short viewport over a long buffer the mounted tiles must reach
       // past the visible rows; smooth scrolling reveals those rows without a
@@ -399,10 +395,7 @@ describe("indent-guide", () => {
       const guideBottom = parseFloat(guide.style.top) + parseFloat(guide.style.height);
       assert.ok(guideBottom <= editorElement.getHeight());
       editorElement.setScrollTop(48);
-      await waitUntil(() => {
-        mainModule.updateGuide(editor, editorElement);
-        return editorElement.querySelector(".indent-guide")?.style.top === "0px";
-      });
+      await waitUntil(() => editorElement.querySelector(".indent-guide")?.style.top === "0px");
       assert.ok(
         parseFloat(editorElement.querySelector(".indent-guide").style.height) <=
           editorElement.getHeight(),
@@ -413,28 +406,24 @@ describe("indent-guide", () => {
       const editor = await lumine.workspace.open();
       editor.setText("a\n  b\n");
       const editorElement = lumine.views.getView(editor);
-      const component = editorElement.component;
       await lumine.packages.deactivatePackage("indent-guide");
 
-      // The after-measure phase is scheduled through the view registry and can
-      // flush after the editor is destroyed, once editor.component is null.
-      // Stand in for the core method so the spec exercises only the wrapper.
-      const original = t.mock.method(component, "updateSyncAfterMeasuringContent", () => {});
+      const subscribe = t.mock.method(editorElement, "onDidLayoutVisibleLines");
       mainModule = (await lumine.packages.activatePackage("indent-guide")).mainModule;
+      const [notify] = subscribe.mock.calls[0].arguments;
+      const dispose = t.mock.method(subscribe.mock.calls[0].result, "dispose");
       t.mock.method(mainModule, "updateGuide", () => {});
       editor.destroy();
-      assert.equal(editor.component, null);
-
-      assert.doesNotThrow(() => component.updateSyncAfterMeasuringContent());
+      assert.equal(dispose.mock.callCount(), 1);
+      notify();
       assert.equal(mainModule.updateGuide.mock.callCount(), 0);
-      assert.ok(original.mock.callCount() > 0);
     });
 
     it("removes guide layers on deactivation", async () => {
       const editor = await lumine.workspace.open();
       editor.setText("a\n  b\n");
       const editorElement = lumine.views.getView(editor);
-      await renderGuides(editor, editorElement);
+      await renderGuides(editorElement);
 
       await lumine.packages.deactivatePackage("indent-guide");
       assert.equal(editorElement.querySelector(".indent-guide-layer"), null);
