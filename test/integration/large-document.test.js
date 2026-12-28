@@ -168,6 +168,42 @@ describe("viewport indentation geometry", () => {
     }
   }
 
+  it("does not index the wrapped document to draw the first viewport after a resize", async () => {
+    editor.setTabLength(4);
+    editor.setText(("    example ".repeat(6) + "\n").repeat(4000));
+    editor.setCursorBufferPosition([0, 4]);
+    await ready();
+    const layer = editor.displayLayer;
+    for (const width of [36, 20]) {
+      layer.reset({ softWrapColumn: width });
+      layer.populateSpatialIndexIfNeeded(Infinity, 100);
+      const before = layer.indexedBufferRowCount;
+      assert.ok(before < 100);
+      main.updateGuide(editor, element, { firstScreenRow: 0, lastScreenRow: 10, scrollLeft: 0 });
+      assert.equal(layer.indexedBufferRowCount, before);
+      await conditionPromise(() => main.owner.tasks.get(editor)?.guides, "wrapped guides");
+      assert.ok(element.querySelector(".indent-guide-active"));
+    }
+  });
+
+  it("ends a blank lookahead at the last wrapped row and never repeats its indentation", async () => {
+    editor.setTabLength(4);
+    editor.setSoftWrapped(true);
+    for (const suffix of ["\n\n", ""]) {
+      editor.setText("    start\n\n    end" + suffix);
+      editor.setCursorBufferPosition([2, 4]);
+      await ready();
+      const guides = await conditionPromise(
+        () => main.owner.tasks.get(editor)?.guides,
+        "last guide",
+      );
+      assert.deepEqual(
+        guides.map((guide) => [guide.point.row, guide.length]),
+        [[0, 3]],
+      );
+    }
+  });
+
   it("keeps guides inside the viewport beyond the browser's CSS height limit", async () => {
     editor.setText("  x\n".repeat(2000000));
     editor.setCursorBufferPosition([1999999, 2]);
