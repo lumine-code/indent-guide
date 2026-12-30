@@ -6,6 +6,104 @@ const { ContextPages } = require("../../lib/context-pages");
 const { TextEditor } = require("lumine");
 
 describe("bounded indentation analysis", () => {
+  it("verifies repeated rows once per scan and detects an equal-length break before the first jump", (t) => {
+    const editor = new TextEditor({ tabLength: 2 });
+    t.after(() => editor.destroy());
+    const block = "    word\n      next\n    tail\n";
+    editor.setText(block.repeat(106000));
+    const cache = new IndentCache(editor);
+    const check = t.mock.method(cache, "checkPrefix");
+    const draw = () => {
+      const read = cache.prepare();
+      const heads = [{ row: 0, level: Infinity }];
+      const guides = getGuides(299999, 300060, 317999, heads, read, {
+        pages: cache.contextPages,
+        readPage: (page, step, recent) => cache.readPage(page, step, recent),
+      });
+      return guides.filter((g) => g.active).map((g) => g.point.column);
+    };
+    assert.deepEqual(draw(), [1]);
+    assert.ok(
+      check.mock.callCount() > 0 && check.mock.callCount() <= 5,
+      `checked ${check.mock.callCount()} different prefixes`,
+    );
+    check.mock.resetCalls();
+    editor.getBuffer().setTextInRange(
+      [
+        [150000, 0],
+        [150000, 4],
+      ],
+      "  xx",
+    );
+    assert.deepEqual(draw(), []);
+    assert.ok(check.mock.callCount() <= 6);
+  });
+
+  for (const winner of ["frame", "timer", "abort"]) {
+    it(`resumes a deferred distant highlight only once when the ${winner} arrives first`, async (t) => {
+      let frame,
+        timer,
+        time = 0;
+      const cleared = [];
+      const view = {
+        requestAnimationFrame(fn) {
+          frame = fn;
+          return 10;
+        },
+        cancelAnimationFrame(id) {
+          cleared.push(id);
+        },
+        setTimeout(fn) {
+          timer = fn;
+          return 20;
+        },
+        clearTimeout(id) {
+          cleared.push(id);
+        },
+      };
+      const controller = new AbortController();
+      const pages = new ContextPages();
+      const previews = [];
+      let reads = 0;
+      t.mock.method(performance, "now", () => time);
+      const pending = getGuides(4097, 4100, 5000, [{ row: 0, level: Infinity }], () => 2, {
+        budgetMs: 4,
+        view,
+        pages,
+        signal: controller.signal,
+        readPage(page) {
+          if (++reads === 3) time = 5;
+          page.minimum = page.level = 2;
+          page.first = page.start;
+          return true;
+        },
+        onPreview(guides) {
+          previews.push(guides.map((g) => g.active));
+        },
+      });
+      assert.equal(reads, 3);
+      assert.deepEqual(previews, [[false, false]]);
+      if (winner === "abort") controller.abort();
+      else if (winner === "frame") frame();
+      else timer();
+      // An already queued callback may still be delivered after retirement.
+      timer();
+      frame();
+      if (winner === "abort") {
+        await assert.rejects(pending, { name: "AbortError" });
+        assert.equal(reads, 3);
+      } else {
+        const guides = await pending;
+        assert.deepEqual(
+          guides.map((g) => g.active),
+          [false, true],
+        );
+        assert.equal(reads, 4);
+      }
+      assert.deepEqual(cleared, [10, 20]);
+    });
+  }
+
   it("stops at the first row that cannot connect a visible guide to an offscreen cursor", () => {
     const cursors = [
       { row: 0, level: 2 },

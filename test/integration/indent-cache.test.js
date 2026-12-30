@@ -246,4 +246,24 @@ describe("Indentation cache", () => {
       assert.equal(page.minimum, 1);
     }
   });
+
+  it("rebases the first nonblank row when identical pages occur in a different order", (t) => {
+    const blank = "\n".repeat(256);
+    const lines = "\r\n\t \n" + "    code\n".repeat(254);
+    editor.setText(lines + blank + lines + blank);
+    cache.prepare();
+    const check = t.mock.method(cache, "checkPrefix");
+    const recent = [];
+    for (const start of [768, 512, 0, 256]) {
+      const page = { start, end: start + 256 };
+      assert.ok(cache.readPage(page, -1, recent));
+      const empty = start % 512 !== 0;
+      assert.equal(page.minimum, empty ? Infinity : 1);
+      assert.equal(page.first, empty ? undefined : start + 2);
+      assert.equal(page.level, empty ? undefined : 1);
+    }
+    assert.equal(check.mock.callCount(), 2);
+    assert.ok(cache.readPage({ start: 0, end: 256 }, 1, []));
+    assert.equal(check.mock.callCount(), 3);
+  });
 });
