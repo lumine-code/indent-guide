@@ -152,4 +152,45 @@ describe("Indentation cache", () => {
     assert.equal(line.mock.callCount(), 0);
     assert.equal(measured.mock.callCount(), 4);
   });
+
+  it("matches the row reader on bounded pages with mixed whitespace and line endings", () => {
+    const lines = ["", " \t", "\u00a0", "\t   \t x", "   a", "\t \tb", "  \u2003x", " \r", "\tend"];
+    editor.setText(
+      lines.map((line, i) => line + (i === lines.length - 1 ? "" : i % 2 ? "\r\n" : "\n")).join(""),
+    );
+    for (const width of [2, 3, 4, 8]) {
+      editor.setTabLength(width);
+      const read = cache.prepare();
+      for (let start = 0; start < lines.length; start++) {
+        for (let end = start + 1; end <= lines.length; end++) {
+          const page = { start, end };
+          assert.ok(cache.readPage(page));
+          const levels = [];
+          for (let row = start; row < end; row++) {
+            const value = read(row);
+            if (value !== null) levels.push([row, Math.floor(value)]);
+          }
+          assert.equal(page.first, levels[0]?.[0]);
+          assert.equal(page.level, levels[0]?.[1]);
+          assert.equal(page.minimum, Math.min(...levels.map(([, level]) => level)));
+        }
+      }
+    }
+    for (const prefix of [4093, 4094, 4095]) {
+      editor.setText("\r\n" + " ".repeat(prefix - 2) + "\r\n\t \tword\n" + "  text\n".repeat(90));
+      cache.prepare();
+      const page = { start: 0, end: 93 };
+      assert.ok(cache.readPage(page));
+      assert.equal(page.first, 2);
+      assert.equal(page.level, 2);
+      assert.equal(page.minimum, 0);
+    }
+    for (const size of [6000, 100000]) {
+      editor.setText("    a\n" + " ".repeat(size) + "x\n");
+      cache.prepare();
+      const page = { start: 0, end: 2 };
+      assert.equal(cache.readPage(page), false);
+      assert.deepEqual(page, { start: 0, end: 2 });
+    }
+  });
 });

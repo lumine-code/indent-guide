@@ -2,6 +2,7 @@ const { describe, it, beforeEach, afterEach } = require("node:test");
 const assert = require("node:assert/strict");
 const { getGuides } = require("../../lib/guides");
 const IndentCache = require("../../lib/indent-cache");
+const { ContextPages } = require("../../lib/context-pages");
 const { TextEditor } = require("lumine");
 
 describe("bounded indentation analysis", () => {
@@ -57,7 +58,7 @@ describe("bounded indentation analysis", () => {
     values.fill(null, 64, 520);
     values[520] = 3;
     values[2700] = 2.5;
-    const pages = new Map();
+    const pages = new ContextPages();
     for (const [cursor, first] of [
       [65, 3800],
       [4000, 40],
@@ -106,7 +107,7 @@ describe("bounded indentation analysis", () => {
   });
 
   it("skips already resolved blank pages and keeps the following indent", () => {
-    const pages = new Map();
+    const pages = new ContextPages();
     for (const from of [10, 12, 8]) {
       let reads = 0;
       const guides = getGuides(
@@ -126,6 +127,54 @@ describe("bounded indentation analysis", () => {
       );
       if (from !== 10) assert.ok(reads < 150);
     }
+  });
+
+  it("keeps context beyond the page limit through a reversal, row shifts and a blank cursor", () => {
+    const pages = new ContextPages();
+    let shift = 0;
+    let reads = 0;
+    let prefix = 0;
+    const read = (row) => {
+      reads++;
+      if (row > 128) row -= prefix;
+      if (row === 150000 && shift) return 4;
+      const source = row > 150000 ? row - shift : row;
+      if (source >= 256 && source < 800) return null;
+      if (source === 800) return 3;
+      if (source === 190000) return 2;
+      return 4 + (source % 3);
+    };
+    const draw = (start, cursor, level) => {
+      reads = 0;
+      const guides = getGuides(start, start + 10, 310000 + shift, [{ row: cursor, level }], read, {
+        pages,
+      });
+      return guides.filter((g) => g.stack).map((g) => g.active);
+    };
+    assert.deepEqual(draw(300000, 256, Infinity), [false, false]);
+    assert.ok(reads > 262144);
+    assert.ok(pages.size <= 2048);
+    for (const row of [300001, 299999]) {
+      assert.deepEqual(draw(row, 256, 1), [false, true]);
+      assert.ok(reads < 1024, `revisited ${reads} rows`);
+    }
+    // The compressed first nonblank row has to move with its page.
+    pages.splice(128, 128, 131);
+    prefix = 3;
+    assert.ok(pages.ranges.some((page) => page.first === 803));
+    assert.deepEqual(draw(120000, 259, Infinity), [false, false, true]);
+    pages.splice(128, 131, 128);
+    prefix = 0;
+    pages.splice(150000, 150000, 150001);
+    shift = 1;
+    assert.deepEqual(draw(300001, 256, 1), [false, true]);
+    assert.ok(reads < 1024, `reread after insertion: ${reads}`);
+    assert.deepEqual(draw(20, 300001, 1), [false, true]);
+    assert.ok(reads < 1024, `reread in reverse: ${reads}`);
+    pages.splice(150000, 150001, 150000);
+    shift = 0;
+    assert.deepEqual(draw(300000, 256, 1), [false, true]);
+    assert.ok(reads < 1024);
   });
 
   it("shows confirmed blocks while a trailing blank waits for its indentation", async () => {

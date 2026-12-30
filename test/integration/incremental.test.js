@@ -41,10 +41,12 @@ describe("Incremental indentation guides", () => {
     assert.deepEqual(active(), [1]);
     const cache = main.owner.indents.get(editor);
     const read = t.mock.method(cache, "read");
+    const batch = t.mock.method(cache, "readPage");
     const measure = t.mock.method(cache, "measure");
     const buffer = editor.getBuffer();
     const change = async (edit, expected) => {
       read.mock.resetCalls();
+      batch.mock.resetCalls();
       measure.mock.resetCalls();
       edit();
       element.getComponent().updateSync();
@@ -52,6 +54,7 @@ describe("Incremental indentation guides", () => {
       await settled();
       assert.deepEqual(active(), expected);
       assert.ok(read.mock.callCount() < 650, `read ${read.mock.callCount()} rows`);
+      assert.ok(batch.mock.callCount() <= 2, "only the two edited pages");
       assert.ok(measure.mock.calls.every(({ arguments: [row] }) => row === 1279 || row === 3072));
     };
     await change(
@@ -65,11 +68,65 @@ describe("Incremental indentation guides", () => {
     await change(() => buffer.undo(), [1]);
     await change(() => buffer.redo(), []);
     await change(() => buffer.undo(), [1]);
-    // A row shift changes the meaning of every later page.
+    // Both endpoints of the edit need a fresh read, while later pages move.
+    batch.mock.resetCalls();
     buffer.insert([3072, 0], "stop\n");
     element.getComponent().updateSync();
     await settled();
     assert.deepEqual(active(), []);
+    assert.ok(batch.mock.callCount() <= 2);
+    batch.mock.resetCalls();
+    buffer.undo();
+    element.getComponent().updateSync();
+    await settled();
+    assert.deepEqual(active(), [1]);
+    assert.ok(batch.mock.callCount() <= 2);
+  });
+
+  it("cancels a delayed page across an edit and reversal without losing the visible guides", async (t) => {
+    editor.setText("    line\n".repeat(9000));
+    editor.setCursorBufferPosition([0, 4], { autoscroll: false });
+    element.setScrollTop(0);
+    element.getComponent().updateSync();
+    await settled();
+    const cache = main.owner.indents.get(editor);
+    const gate = Promise.withResolvers();
+    const original = cache.readPage.bind(cache);
+    let blocked;
+    const batch = t.mock.method(cache, "readPage", (page) => {
+      const result = original(page);
+      if (blocked) return result;
+      blocked = page;
+      return gate.promise.then(() => result);
+    });
+    const move = (row) => {
+      element.setScrollTop(row * editor.getLineHeightInPixels());
+      element.getComponent().updateSync();
+      assert.equal(element.querySelectorAll(".indent-guide").length, 2);
+    };
+    try {
+      move(6000);
+      await conditionPromise(() => blocked, "first pending context page");
+      const pending = task();
+      assert.equal(pending.guides, null);
+      editor.getBuffer().insert([blocked.start + 2, 0], "break\n");
+      move(6010);
+      move(5999);
+      assert.ok(pending.controller.signal.aborted);
+      await settled();
+      assert.deepEqual(active(), []);
+    } finally {
+      batch.mock.restore();
+      gate.resolve();
+    }
+    await new Promise(requestAnimationFrame);
+    move(6002);
+    await settled();
+    assert.deepEqual(active(), []);
+    editor.getBuffer().undo();
+    move(6000);
+    await settled();
+    assert.deepEqual(active(), [1]);
   });
 
   it("only changes the two affected classes when moving across indentation levels", async (t) => {
