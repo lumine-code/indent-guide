@@ -133,6 +133,53 @@ describe("Indent guides during vertical motion", () => {
     }
   });
 
+  it("covers both mounted viewports before the timeline samples a large impulse and reversal", async () => {
+    const height = editor.getLineHeightInPixels();
+    element.setScrollTop(height * 200);
+    move(3);
+    await waitForPaint();
+    const layer = element.querySelector(".indent-guide-layer");
+    const delta = 2 * height * 18;
+    const nodeAt = (row) => {
+      const top = element.pixelPositionAfterBlocksForScreenRow(row);
+      const origin = element.getVerticalScrollLayerLayout().origin;
+      return [...layer.querySelectorAll(".indent-guide")].find(
+        (node) => Math.abs(parseFloat(node.style.top) + origin - top) < 0.1,
+      );
+    };
+    const retained = nodeAt(221);
+    assert.ok(retained, "a block in the overlap");
+    for (const distance of [delta, -delta]) {
+      const oldFirst = element.getFirstVisibleScreenRow();
+      const oldLast = element.getLastVisibleScreenRow();
+      const layout = move(distance);
+      assert.ok(nodeAt(221) === retained, "overlapping block keeps its painted node");
+      const first = element.getFirstVisibleScreenRow();
+      const last = element.getLastVisibleScreenRow();
+      assert.ok(Math.abs(first - oldFirst) > 12);
+      const from = Math.max(layout.firstScreenRow, Math.min(first, oldFirst));
+      const to = Math.min(layout.lastScreenRow, Math.max(last, oldLast));
+      assert.ok(from < first - 12 || to > last + 12, "earlier viewport is still mounted");
+      const segments = [...layer.querySelectorAll(".indent-guide")].map((node) => [
+        parseFloat(node.style.top) + layout.origin,
+        parseFloat(node.style.height),
+      ]);
+      for (let row = from; row <= to; row++) {
+        if (row % 4 !== 1 && row % 4 !== 2) continue;
+        const y = element.pixelPositionAfterBlocksForScreenRow(row) + height / 2;
+        assert.ok(
+          segments.some(([top, size]) => y >= top && y < top + size),
+          `guide covers row ${row}`,
+        );
+      }
+      await waitForPaint();
+      assertAlignment(layer);
+    }
+    port.dispatchEvent(new Event("scrollend"));
+    element.getComponent().updateSync();
+    assertAlignment(layer);
+  });
+
   it("keeps the guides on the same pixels through a reversal and release at fractional zoom", async (t) => {
     const { webFrame } = require("electron");
     const previous = webFrame.getZoomFactor();

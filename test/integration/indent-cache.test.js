@@ -27,6 +27,43 @@ describe("Indentation cache", () => {
     assert.equal(cache.cursorLevel(2, 2), 1);
   });
 
+  it("bounds visible reads without caching a clipped depth or blank cursor width", () => {
+    const spaces = " ".repeat(600000);
+    editor.setText(spaces + "x  \r\n" + spaces + "\n" + spaces + "\u00a0\n" + spaces + "y\u00a0");
+    const read = cache.prepare();
+    const options = { maxDepth: 24, deadline: -1 };
+    assert.equal(read(0, options), 24);
+    assert.equal(read(1, options), null);
+    // At a different horizontal offset the same rows have to reveal more depth.
+    assert.equal(read(0, { maxDepth: 320 }), 320);
+    assert.equal(read(0), 150000);
+    assert.equal(read(1), null);
+    assert.equal(cache.cursorLevel(1, 200000), 50000);
+    assert.equal(read(2, { maxDepth: 24 }), null);
+    assert.equal(read(3, { maxDepth: 24 }), 150000);
+  });
+
+  it("keeps a partial tab stop across runs of spaces and tabs spanning chunk boundaries", () => {
+    const run = "\t".repeat(8192);
+    editor.setText(
+      "x".padStart(4097, " ") +
+        "\n" +
+        " ".repeat(4095) +
+        "\t" +
+        run +
+        "   x\n" +
+        " ".repeat(4093) +
+        "\t  " +
+        run +
+        "x",
+    );
+    const read = cache.prepare();
+    assert.equal(read(0), 1024);
+    assert.equal(read(1), 1024 + 8192 + 0.75);
+    assert.equal(read(2), 1024 + 8192);
+    assert.equal(cache.cursorLevel(2, 4097), 1025);
+  });
+
   it("keeps cursor widths local to each view across edits, page eviction and undo", () => {
     editor.setText("x\n".repeat(255) + "\t\tx\n    x\n");
     const split = new TextEditor({ buffer: editor.getBuffer(), tabLength: 8 });

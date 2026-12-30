@@ -262,6 +262,76 @@ describe("Incremental indentation guides", () => {
     );
   });
 
+  it("keeps the active guide through repeated edits to a very long visible indent", async (t) => {
+    const spaces = " ".repeat(600000);
+    editor.setText("    first\n" + spaces + "x\n" + spaces + "\n" + "    line\n".repeat(90));
+    editor.setCursorBufferPosition([0, 4], { autoscroll: false });
+    element.setScrollTop(0);
+    element.getComponent().updateSync();
+    await settled();
+    const node = element.querySelector(".indent-guide-active");
+    assert.ok(node);
+    const cache = main.owner.indents.get(editor);
+    const measure = t.mock.method(cache, "measure");
+    for (const row of [1, 2, 1, 2]) {
+      editor.getBuffer().insert([row, 0], " ");
+      element.getComponent().updateSync();
+      assert.ok(
+        element.querySelector(".indent-guide-active") === node,
+        "active node retained on edit",
+      );
+      assert.ok(Math.abs(parseFloat(node.style.height) - element.getHeight()) < 0.1);
+      await new Promise(requestAnimationFrame);
+      assert.deepEqual(active(), [1]);
+    }
+    const long = measure.mock.calls.filter(({ arguments: [row] }) => row === 1 || row === 2);
+    assert.ok(long.length > 0 && long.every((call) => call.result?.clipped));
+    editor.setCursorBufferPosition([1, 500000], { autoscroll: false });
+    main.updateGuide(editor, element);
+    await settled();
+    assert.deepEqual(active(), [], "deepest guide is beyond the right edge");
+    editor.setCursorBufferPosition([2, 500000], { autoscroll: false });
+    main.updateGuide(editor, element);
+    await settled();
+    assert.deepEqual(active(), [1], "the blank row inherits the following indentation");
+  });
+
+  it("retains confirmed rows above and below a deferred visible edit", async (t) => {
+    editor.setText("    line\n".repeat(100));
+    editor.setCursorBufferPosition([1, 4], { autoscroll: false });
+    element.setScrollTop(0);
+    element.getComponent().updateSync();
+    await settled();
+    const cache = main.owner.indents.get(editor);
+    const read = cache.read;
+    const gate = Promise.withResolvers();
+    const slow = t.mock.method(cache, "read", (row, options) =>
+      row === 4 ? gate.promise.then(() => read(row, options)) : read(row, options),
+    );
+    try {
+      editor.getBuffer().insert([4, 0], "stop");
+      element.getComponent().updateSync();
+      const height = editor.getLineHeightInPixels();
+      const check = () => {
+        assert.equal(task().guides, null);
+        assert.deepEqual(active(), [1]);
+        const nodes = [...element.querySelectorAll('.indent-guide[depth="0"]')];
+        assert.equal(nodes.length, 2);
+        assert.equal(parseFloat(nodes[0].style.height), 4 * height);
+        assert.equal(parseFloat(nodes[1].style.top), 5 * height);
+      };
+      check();
+      await new Promise(requestAnimationFrame);
+      check();
+    } finally {
+      slow.mock.restore();
+      gate.resolve();
+    }
+    await settled();
+    assert.deepEqual(active(), [1]);
+    assert.equal(element.querySelectorAll(".indent-guide").length, 4);
+  });
+
   it("updates the support for a long blank run through indent, undo and tab width changes", async () => {
     editor.setText("    first\n" + "\n".repeat(4095) + "    end");
     editor.setCursorBufferPosition([0, 4], { autoscroll: false });
