@@ -95,6 +95,52 @@ describe("Indentation cache", () => {
     assert.equal(cache.prepare()(0), 0);
   });
 
+  it("remeasures only the edited row across a typing burst, undo and page boundaries", (t) => {
+    editor.setText("    line\r\n".repeat(520));
+    const buffer = editor.getBuffer();
+    const sub = buffer.onDidApplyChanges((event) => cache.noteEdit(event));
+    t.after(() => sub.dispose());
+    const levels = () => [0, 255, 256, 257, 519].map((row) => cache.prepare()(row));
+    assert.deepEqual(levels(), [1, 1, 1, 1, 1]);
+    const measure = t.mock.method(cache, "measure");
+    buffer.insert([256, 0], "\t");
+    buffer.insert([256, 0], " ");
+    assert.deepEqual(levels(), [1, 1, 2, 1, 1]);
+    assert.equal(measure.mock.callCount(), 1);
+    assert.equal(cache.cursorLevel(256, 1), 0.25);
+    buffer.undo();
+    assert.deepEqual(levels(), [1, 1, 2, 1, 1]);
+    assert.equal(cache.cursorLevel(256, 1), 1);
+    buffer.setTextInRange(
+      [
+        [256, 0],
+        [256, 9],
+      ],
+      "  ",
+    );
+    assert.deepEqual(levels(), [1, 1, null, 1, 1]);
+    buffer.insert([255, 0], "X");
+    buffer.insert([257, 0], "X");
+    assert.deepEqual(levels(), [1, 0, null, 0, 1]);
+    buffer.insert([255, 0], "\r\n");
+    assert.deepEqual(levels(), [1, null, 0, null, 1]);
+  });
+
+  it("does not reuse rows after a missed revision or a tab length change", (t) => {
+    editor.setText("  top\n  bottom");
+    const buffer = editor.getBuffer();
+    assert.equal(cache.prepare()(0), 0.5);
+    buffer.insert([0, 0], "x");
+    const sub = buffer.onDidApplyChanges((event) => cache.noteEdit(event));
+    t.after(() => sub.dispose());
+    buffer.insert([1, 0], " ");
+    assert.equal(cache.prepare()(0), 0);
+    assert.equal(cache.prepare()(1), 0.75);
+    buffer.insert([0, 0], "x");
+    editor.setTabLength(2);
+    assert.equal(cache.prepare()(1), 1.5);
+  });
+
   it("bounds retained pages and rebuilds evicted rows without stale values", (testContext) => {
     editor.setText("  child\n".repeat(800));
     cache = new IndentCache(editor, 2);

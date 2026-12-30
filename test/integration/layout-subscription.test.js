@@ -27,6 +27,25 @@ describe("Indent Guide layout subscription lifetime", () => {
     for (const item of lumine.workspace.getTextEditors()) item.destroy();
   });
 
+  it("updates the visible indentation cache once per edit and stops on deactivation", async (t) => {
+    await conditionPromise(() => element.isVisible(), "editor measurements");
+    main.updateGuide(editor, element);
+    const cache = main.owner.indents.get(editor);
+    const note = t.mock.method(cache, "noteEdit");
+    const initial = cache.prepare();
+    for (const row of [0, 1, 2, 3]) initial(row);
+    const measure = t.mock.method(cache, "measure");
+    editor.getBuffer().insert([1, 0], "x");
+    assert.equal(note.mock.callCount(), 1);
+    const read = cache.prepare();
+    for (const row of [0, 1, 2, 3]) read(row);
+    assert.equal(read(1), 0);
+    assert.ok(measure.mock.calls.every((call) => call.arguments[0] === 1));
+    await lumine.packages.deactivatePackage("indent-guide");
+    editor.getBuffer().insert([1, 0], "y");
+    assert.equal(note.mock.callCount(), 1);
+  });
+
   it("ignores a retained layout callback after retirement", async (t) => {
     const [notify] = subscribe.mock.calls[0].arguments;
     await lumine.packages.deactivatePackage("indent-guide");
