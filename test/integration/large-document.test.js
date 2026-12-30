@@ -52,6 +52,105 @@ describe("bounded indentation analysis", () => {
     assert.equal(guides[0].active, false);
   });
 
+  it("reuses distant context in either direction without skipping blank cursors or dedents", () => {
+    const values = new Array(4096).fill(4);
+    values.fill(null, 64, 520);
+    values[520] = 3;
+    values[2700] = 2.5;
+    const pages = new Map();
+    for (const [cursor, first] of [
+      [65, 3800],
+      [4000, 40],
+    ]) {
+      for (const offset of [0, 1, -1]) {
+        let reads = 0;
+        const from = first + offset;
+        const cursors = [{ row: cursor, level: 1 }];
+        const guides = getGuides(
+          from,
+          from + 10,
+          4095,
+          cursors,
+          (row) => {
+            reads++;
+            return values[row];
+          },
+          { pages, rowOffset: from },
+        );
+        assert.deepEqual(
+          guides.map((guide) => [guide.point.row, guide.stack, guide.active]),
+          [
+            [from, true, false],
+            [from, true, true],
+            [from, false, false],
+            [from, false, false],
+          ],
+        );
+        if (offset) assert.ok(reads < 300, `reread ${reads} rows`);
+      }
+    }
+    // The nearest nonblank row determines the depth of a blank cursor,
+    // even when a shallower row elsewhere in the page cuts that guide.
+    const result = getGuides(900, 905, 4095, [{ row: 65, level: Infinity }], (row) => values[row], {
+      pages,
+    });
+    assert.deepEqual(
+      result.map((guide) => guide.active),
+      [false, false, true, false],
+    );
+    const clipped = getGuides(3800, 3810, 4095, [{ row: 65, level: 2 }], (row) => values[row], {
+      pages,
+      minColumn: 2,
+    });
+    assert.ok(clipped.every((guide) => !guide.stack && !guide.active));
+  });
+
+  it("skips already resolved blank pages and keeps the following indent", () => {
+    const pages = new Map();
+    for (const from of [10, 12, 8]) {
+      let reads = 0;
+      const guides = getGuides(
+        from,
+        from + 8,
+        4096,
+        [],
+        (row) => {
+          reads++;
+          return row === 4096 ? 3 : null;
+        },
+        { pages },
+      );
+      assert.deepEqual(
+        guides.map((guide) => guide.point.column),
+        [0, 1, 2],
+      );
+      if (from !== 10) assert.ok(reads < 150);
+    }
+  });
+
+  it("shows confirmed blocks while a trailing blank waits for its indentation", async () => {
+    const support = Promise.withResolvers();
+    const previews = [];
+    const pending = getGuides(
+      40,
+      43,
+      44,
+      [{ row: 41, level: 1 }],
+      (row) => [2, 2, 0, null, support.promise][row - 40],
+      { rowOffset: 40, onPreview: (guides) => previews.push(guides) },
+    );
+    support.resolve(1);
+    const complete = await pending;
+    const describeRows = (guides) =>
+      guides.map(({ point, length, active }) => [point.row, length, active]);
+    assert.equal(previews.length, 1);
+    assert.deepEqual(describeRows(previews[0]), [
+      [40, 2, false],
+      [40, 2, true],
+    ]);
+    assert.deepEqual(describeRows(complete), [...describeRows(previews[0]), [43, 1, false]]);
+  });
+
   it("yields and cancels while resolving an offscreen blank run without retaining its rows", async () => {
     const controller = new AbortController();
     let reads = 0;
@@ -121,6 +220,96 @@ describe("viewport indentation geometry", () => {
       return element.querySelectorAll(".indent-guide").length > 0;
     });
   }
+
+  it("paints the current rows through a deferred cursor scan, edit and reversal", async (t) => {
+    editor.setTabLength(2);
+    editor.setText("    line\n".repeat(2000));
+    editor.setCursorBufferPosition([0, 4]);
+    await ready();
+    element.setUpdatedSynchronously(true);
+    const cache = main.owner.indents.get(editor);
+    const read = cache.read;
+    const gate = Promise.withResolvers();
+    const slow = t.mock.method(cache, "read", (row, options) =>
+      row === 900 ? gate.promise.then(() => read(row, options)) : read(row, options),
+    );
+    const scroll = (row) => {
+      element.setScrollTop(row * editor.getLineHeightInPixels());
+      element.getComponent().updateSync();
+    };
+    const check = () => {
+      const nodes = [...element.querySelectorAll(".indent-guide")];
+      assert.deepEqual(
+        nodes.map((node) => node.getAttribute("depth")),
+        ["0", "1"],
+      );
+      for (const node of nodes) {
+        assert.equal(node.style.top, "0px");
+        assert.ok(Math.abs(parseFloat(node.style.height) - element.getHeight()) < 0.1);
+      }
+      return nodes;
+    };
+    try {
+      scroll(1000);
+      const first = main.owner.tasks.get(editor);
+      assert.equal(first.guides, null);
+      const nodes = check();
+      await new Promise(requestAnimationFrame);
+      check();
+      scroll(1003);
+      scroll(1001);
+      assert.ok(first.controller.signal.aborted);
+      editor.getBuffer().insert([1002, 4], "x");
+      element.getComponent().updateSync();
+      assert.equal(main.owner.tasks.get(editor).guides, null);
+      check().forEach((node, i) => assert.ok(node === nodes[i], "reused visible guide"));
+    } finally {
+      slow.mock.restore();
+      gate.resolve();
+    }
+    await conditionPromise(() => main.owner.tasks.get(editor)?.guides, "current cursor context");
+    const nodes = check();
+    assert.ok(nodes[1].classList.contains("indent-guide-active"));
+    editor.getBuffer().insert([500, 0], "x");
+    element.getComponent().updateSync();
+    await conditionPromise(() => main.owner.tasks.get(editor)?.guides, "updated context");
+    assert.ok(check().every((node) => !node.classList.contains("indent-guide-stack")));
+  });
+
+  it("measures the endpoints once and splits all depths around an inserted block", async (t) => {
+    editor.setTabLength(2);
+    editor.setText("        line\n".repeat(300));
+    await ready();
+    const top = t.mock.method(element, "pixelPositionAfterBlocksForScreenRow");
+    const before = t.mock.method(element, "pixelPositionBeforeBlocksForScreenRow");
+    const check = () => {
+      top.mock.resetCalls();
+      before.mock.resetCalls();
+      main.updateGuide(editor, element);
+      assert.equal(element.querySelectorAll(".indent-guide").length, 4);
+      assert.ok(element.getLastVisibleScreenRow() > 5);
+      assert.ok(top.mock.callCount() + before.mock.callCount() <= 2);
+    };
+    check();
+    const item = document.createElement("div");
+    item.style.height = "43px";
+    const marker = editor.markBufferPosition([3, 0]);
+    editor.decorateMarker(marker, { type: "block", position: "before", item });
+    await waitForFrames(() => element.querySelectorAll(".indent-guide").length === 8, {
+      description: "split guides on both sides of the block",
+    });
+    const rect = item.getBoundingClientRect();
+    assert.ok(rect.height > 0);
+    for (const guide of element.querySelectorAll(".indent-guide")) {
+      const { top, bottom } = guide.getBoundingClientRect();
+      assert.ok(Math.abs(bottom - rect.top) < 0.1 || Math.abs(top - rect.bottom) < 0.1);
+    }
+    marker.destroy();
+    await waitForFrames(() => element.querySelectorAll(".indent-guide").length === 4, {
+      description: "continuous guides after removing the block",
+    });
+    check();
+  });
 
   it("keeps compatible guides while recomputing, and retires the pending read on hide", async (t) => {
     editor.setTabLength(2);

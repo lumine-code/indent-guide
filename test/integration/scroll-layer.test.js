@@ -133,6 +133,61 @@ describe("Indent guides during vertical motion", () => {
     }
   });
 
+  it("keeps the guides on the same pixels through a reversal and release at fractional zoom", async (t) => {
+    const { webFrame } = require("electron");
+    const previous = webFrame.getZoomFactor();
+    t.after(() => webFrame.setZoomFactor(previous));
+    webFrame.setZoomFactor(1.25);
+    const frame = () => new Promise(requestAnimationFrame);
+    await frame();
+    editor.setText(("start\n    a\n    b\n" + "end".repeat(120) + "\n").repeat(400));
+    element.getComponent().updateSync();
+    const scale = window.devicePixelRatio;
+    const layer = element.querySelector(".indent-guide-layer");
+    const read = () => {
+      const line = [...element.querySelectorAll(".lines .line[data-screen-row]")].find(
+        (node) =>
+          node.textContent.trim() === "a" &&
+          Number(node.dataset.screenRow) > element.getFirstVisibleScreenRow() + 1,
+      );
+      assert.ok(line, "visible start of an indented block");
+      const text = line.getBoundingClientRect();
+      const guide = [...layer.querySelectorAll('.indent-guide[depth="1"]')]
+        .map((node) => node.getBoundingClientRect())
+        .find((rect) => Math.abs(rect.top - text.top) * scale < 0.25);
+      assert.ok(guide, "inner guide starts on the same pixel as the line");
+      return [guide.left, guide.top, guide.bottom];
+    };
+    // Keep the idle fallback from ending the gesture between the samples.
+    const time = performance.now();
+    t.mock.method(performance, "now", () => time);
+    for (const [top, left] of [
+      [803, 5],
+      [827, 13],
+      [809, 7],
+    ]) {
+      port.scrollTo({ top: top / scale, left: left / scale, behavior: "instant" });
+      port.dispatchEvent(new Event("scroll"));
+      assert.ok(element.getVerticalScrollLayerLayout().animated);
+      await frame();
+      await frame();
+      assertAlignment(layer);
+      read();
+    }
+    const moving = read();
+    port.dispatchEvent(new Event("scrollend"));
+    element.getComponent().updateSync();
+    await frame();
+    assert.ok(!element.getVerticalScrollLayerLayout().animated);
+    assertAlignment(layer);
+    read().forEach((value, i) =>
+      assert.ok(
+        Math.abs(value - moving[i]) * scale < 0.25,
+        `guide coordinate ${i} moved on release`,
+      ),
+    );
+  });
+
   it("keeps the first and last blocks aligned after rebasing a distant window", async () => {
     editor.setText("start\n  a\n  b\nend\n".repeat(11000));
     element.setScrollTop(540000);
