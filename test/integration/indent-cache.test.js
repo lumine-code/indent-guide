@@ -193,4 +193,57 @@ describe("Indentation cache", () => {
       assert.deepEqual(page, { start: 0, end: 2 });
     }
   });
+
+  it("proves the exact minimum on wide ranges and rejects ambiguous prefixes", () => {
+    for (const [prefix, exception, minimum] of [
+      ["        ", "    end", 1],
+      ["      ", "     end", 1],
+      ["\t\t", "\tend", 1],
+      [" \t\t", " \tend", 1],
+      ["    ", "   end", 0],
+      ["    ", " ", 1],
+      ["    ", "\t  ", 1],
+      ["    ", "end", 0],
+    ]) {
+      const lines = Array(1024).fill(prefix + "item");
+      lines[1023] = exception;
+      editor.setText(lines.join("\r\n"));
+      cache.prepare();
+      const page = { start: 0, end: 1024 };
+      assert.ok(cache.readPage(page));
+      assert.equal(page.first, 0);
+      assert.equal(page.level, Math.floor(cache.read(0)));
+      assert.equal(page.minimum, minimum);
+    }
+    for (const text of ["\n", "\u00a0\n", "\t\r\n"]) {
+      editor.setText(text + "    line\n".repeat(1024));
+      cache.prepare();
+      const page = { start: 0, end: 1024 };
+      assert.ok(cache.readPage(page));
+      assert.equal(page.first, 1);
+      assert.equal(page.minimum, 1);
+    }
+    for (const text of ["\titem\n    other\n", "    item\n\u2003x\n"]) {
+      editor.setText(text + "    line\n".repeat(1024));
+      cache.prepare();
+      const page = { start: 0, end: 1024 };
+      assert.equal(cache.readPage(page), false);
+      assert.deepEqual(page, { start: 0, end: 1024 });
+    }
+    editor.setText("\titem\n" + "        deeper\n".repeat(1023));
+    cache.prepare();
+    assert.equal(cache.readPage({ start: 0, end: 1024 }), false);
+  });
+
+  it("limits wide reads to the near edge in either direction", () => {
+    editor.setText(("    " + "x".repeat(40) + "\n").repeat(1024));
+    cache.prepare();
+    for (const step of [1, -1]) {
+      const page = { start: 0, end: 1024 };
+      assert.ok(cache.readPage(page, step));
+      assert.equal(page.end - page.start, 256);
+      assert.equal(page.start, step > 0 ? 0 : 768);
+      assert.equal(page.minimum, 1);
+    }
+  });
 });

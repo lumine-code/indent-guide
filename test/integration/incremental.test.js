@@ -31,6 +31,107 @@ describe("Incremental indentation guides", () => {
     await lumine.packages.deactivatePackage("indent-guide");
   });
 
+  function idleQueue(t) {
+    let id = 0;
+    const callbacks = new Map();
+    t.mock.method(window, "requestIdleCallback", (callback) => {
+      callbacks.set(++id, callback);
+      return id;
+    });
+    t.mock.method(window, "cancelIdleCallback", (handle) => callbacks.delete(handle));
+    return {
+      callbacks,
+      run(timeRemaining = () => 10) {
+        const [handle, callback] = [...callbacks].at(-1);
+        callbacks.delete(handle);
+        callback({ timeRemaining });
+      },
+    };
+  }
+
+  it("shows the active guide on the first distant layout after bounded idle work", async (t) => {
+    const idle = idleQueue(t);
+    editor.setText("    word\n      next\n    tail\n".repeat(106000));
+    editor.setCursorBufferPosition([0, 4], { autoscroll: false });
+    element.setScrollTop(0);
+    element.getComponent().updateSync();
+    await settled();
+    assert.ok(task().stopPreparation);
+    const cache = main.owner.indents.get(editor);
+    const batch = t.mock.method(cache, "readPage");
+    idle.run(() => 0);
+    assert.equal(batch.mock.callCount(), 0);
+    let turns = 0;
+    while (task().stopPreparation) {
+      const before = batch.mock.callCount();
+      idle.run();
+      assert.ok(batch.mock.callCount() - before <= 64);
+      assert.ok(++turns < 500);
+    }
+    assert.ok(turns > 1);
+    assert.ok(batch.mock.callCount() < 400, "checks groups of rows");
+    batch.mock.resetCalls();
+    const layouts = [];
+    const subscription = element.onDidLayoutVisibleLines(({ firstScreenRow }) => {
+      if (firstScreenRow >= 300000) layouts.push(active());
+    });
+    t.after(() => subscription.dispose());
+    element.setScrollTop(300000 * editor.getLineHeightInPixels());
+    element.getComponent().updateSync();
+    assert.deepEqual(layouts[0], [1]);
+    assert.ok(task().guides);
+    assert.ok(batch.mock.callCount() < 4);
+    await new Promise(requestAnimationFrame);
+    assert.deepEqual(active(), [1]);
+  });
+
+  it("stops preparation at a dedent and ignores retired callbacks after edits and hiding", async (t) => {
+    const idle = idleQueue(t);
+    editor.setText("    line\n".repeat(40000));
+    editor.setCursorBufferPosition([0, 4], { autoscroll: false });
+    element.setScrollTop(0);
+    element.getComponent().updateSync();
+    await settled();
+    const [handle, retired] = [...idle.callbacks].at(-1);
+    const batch = t.mock.method(main.owner.indents.get(editor), "readPage");
+    editor.getBuffer().insert([1800, 0], "  cut");
+    element.getComponent().updateSync();
+    assert.ok(!idle.callbacks.has(handle));
+    retired({ timeRemaining: () => 10 });
+    assert.equal(batch.mock.callCount(), 0);
+    for (let i = 0; i < 10 && task().stopPreparation; i++) idle.run();
+    assert.ok(!task().stopPreparation);
+    assert.ok(batch.mock.callCount() > 0);
+    assert.ok(batch.mock.calls.every((call) => call.arguments[0].start <= 1800));
+    element.setScrollTop(24000 * editor.getLineHeightInPixels());
+    element.getComponent().updateSync();
+    assert.deepEqual(active(), []);
+    await settled();
+    assert.deepEqual(active(), []);
+    editor.setCursorBufferPosition([24001, 4], { autoscroll: false });
+    main.updateGuide(editor, element);
+    assert.ok(task().stopPreparation);
+    const late = [...idle.callbacks.values()].at(-1);
+    await lumine.workspace.open();
+    await waitForFrames(() => !element.isVisible(), {
+      description: "covered tab during preparation",
+    });
+    assert.ok(!task().stopPreparation);
+    batch.mock.resetCalls();
+    late({ timeRemaining: () => 10 });
+    assert.equal(batch.mock.callCount(), 0);
+    lumine.workspace.paneForItem(editor).activateItem(editor);
+    await waitForFrames(() => element.isVisible() && task()?.stopPreparation, {
+      description: "resumed active guide preparation on reveal",
+    });
+    const resumed = task().stopPreparation;
+    const resumedHandle = [...idle.callbacks.keys()].at(-1);
+    late({ timeRemaining: () => 10 });
+    assert.ok(task().stopPreparation === resumed, "retired callback left the new work alone");
+    await lumine.packages.deactivatePackage("indent-guide");
+    assert.ok(!idle.callbacks.has(resumedHandle));
+  });
+
   it("only revisits edited context pages across disjoint edits, undo and redo", async (t) => {
     editor.setText("    line\n".repeat(6000));
     editor.setCursorBufferPosition([0, 4], { autoscroll: false });
