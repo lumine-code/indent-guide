@@ -1,6 +1,12 @@
 const { describe, beforeEach, it } = require("node:test");
 const assert = require("node:assert/strict");
-const { getGuides, toGuides, uniq } = require("../../lib/guides");
+const {
+  getGuides,
+  toGuides,
+  uniq,
+  statesAboveVisible,
+  statesBelowVisible,
+} = require("../../lib/guides");
 
 describe("indent-guide", () => {
   // Processing fixtures use a real grammar; None deliberately disables this package.
@@ -9,6 +15,20 @@ describe("indent-guide", () => {
   });
 
   describe("guide computation", () => {
+    it("preserves ordered active columns and the nearest stack on both sides", async () => {
+      const positions = [
+        { row: 0, level: 0 },
+        { row: 2, level: Infinity },
+      ];
+      assert.deepEqual(
+        statesAboveVisible(positions, 2, () => 3, 2),
+        { stack: [0, 1, 2], active: [0, 2] },
+      );
+      assert.deepEqual(await statesBelowVisible(positions, 0, async () => 3, 2), {
+        stack: [0, 1, 2],
+        active: [0, 2],
+      });
+    });
     function indentFnFor(indents) {
       return (row) => (row < indents.length ? indents[row] : null);
     }
@@ -317,15 +337,15 @@ describe("indent-guide", () => {
       assert.equal(read.mock.callCount(), 0);
       assert.equal(project.mock.callCount(), 0);
 
-      const previous = mainModule.owner.tasks.get(editor);
+      const previous = mainModule.owner.editors.get(editor)?.task;
       editor.setSelectedBufferRanges(ranges, { reversed: true, autoscroll: false });
       mainModule.updateGuide(editor, element);
       assert.equal(previous.controller.signal.aborted, true);
       assert.equal(read.mock.callCount(), 1);
       await waitUntil(() => active(element) === "0");
       sibling.destroy();
-      assert.equal(mainModule.owner.tasks.has(sibling), false);
-      assert.equal(mainModule.owner.tasks.has(editor), true);
+      assert.equal(mainModule.owner.editors.has(sibling), false);
+      assert.ok(mainModule.owner.editors.get(editor).task);
     });
 
     it("reprojects cached cursor positions after a fold changes the screen mapping", async () => {
@@ -334,14 +354,14 @@ describe("indent-guide", () => {
       editor.setCursorBufferPosition([3, 2]);
       const element = editor.getElement();
       await renderGuides(element);
-      const before = mainModule.owner.tasks.get(editor);
+      const before = mainModule.owner.editors.get(editor)?.task;
       editor.foldBufferRange([
         [0, 4],
         [2, 3],
       ]);
       mainModule.updateGuide(editor, element);
       assert.equal(before.controller.signal.aborted, true);
-      const after = mainModule.owner.tasks.get(editor);
+      const after = mainModule.owner.editors.get(editor)?.task;
       assert.equal(after.cursors.positions[0].row, editor.getCursorScreenPosition().row);
       assert.equal(after.cursors.positions[0].row, 1);
     });

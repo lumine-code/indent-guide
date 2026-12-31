@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 
 describe("Incremental indentation guides", () => {
   let editor, element, main;
-  const task = () => main.owner.tasks.get(editor);
+  const task = () => main.owner.editors.get(editor)?.task;
   const active = (view = element) =>
     [...view.querySelectorAll(".indent-guide-active")].map((node) =>
       Number(node.getAttribute("depth")),
@@ -29,6 +29,62 @@ describe("Incremental indentation guides", () => {
   afterEach(async () => {
     for (const item of lumine.workspace.getTextEditors()) item.destroy();
     await lumine.packages.deactivatePackage("indent-guide");
+  });
+
+  it("does not copy an old highlight across a newly inserted separating row", async (t) => {
+    editor.setText("    line\n".repeat(8000));
+    editor.setCursorBufferPosition([0, 4], { autoscroll: false });
+    element.setScrollTop(editor.getLineHeightInPixels() * 4000);
+    element.getComponent().updateSync();
+    await settled();
+    assert.deepEqual(active(), [1]);
+    const cache = main.owner.editors.get(editor).indents;
+    const read = cache.read;
+    const gate = Promise.withResolvers();
+    const slow = t.mock.method(cache, "read", (row, options) =>
+      row === 0 ? gate.promise.then(() => read(row, options)) : read(row, options),
+    );
+    try {
+      editor.getBuffer().insert([4004, 0], "stop");
+      element.getComponent().updateSync();
+      assert.equal(task().guides, null);
+      const lower = [...element.querySelectorAll(".indent-guide")].filter(
+        (node) => parseFloat(node.style.top) > 0,
+      );
+      assert.equal(lower.length, 2);
+      assert.ok(
+        lower.every((node) => !node.classList.contains("indent-guide-stack")),
+        "new lower block does not contain the cursor",
+      );
+    } finally {
+      slow.mock.restore();
+      gate.resolve();
+    }
+    await settled();
+    assert.deepEqual(active(), [1]);
+  });
+
+  it("releases a hidden editor's obsolete text snapshot before its next layout", async () => {
+    editor.setText("    line\n".repeat(2000));
+    element.getComponent().updateSync();
+    await settled();
+    const cache = main.owner.editors.get(editor).indents;
+    const original = cache.source;
+    await lumine.workspace.open();
+    await waitForFrames(() => !element.isVisible(), {
+      description: "hidden editor before replacing text",
+    });
+    editor.getBuffer().setText("    updated\n".repeat(100));
+    assert.ok(cache.source !== original, "the old snapshot is no longer pinned");
+    lumine.workspace.paneForItem(editor).activateItem(editor);
+    await waitForFrames(
+      () =>
+        element.isVisible() &&
+        task()?.guides &&
+        cache.revision === editor.getBuffer().getTextRevision(),
+      { description: "recomputed hidden editor" },
+    );
+    assert.equal(element.querySelectorAll(".indent-guide").length, 2);
   });
 
   function idleQueue(t) {
@@ -57,7 +113,7 @@ describe("Incremental indentation guides", () => {
     element.getComponent().updateSync();
     await settled();
     assert.ok(task().stopPreparation);
-    const cache = main.owner.indents.get(editor);
+    const cache = main.owner.editors.get(editor).indents;
     const batch = t.mock.method(cache, "readPage");
     idle.run(() => 0);
     assert.equal(batch.mock.callCount(), 0);
@@ -93,7 +149,7 @@ describe("Incremental indentation guides", () => {
     element.getComponent().updateSync();
     await settled();
     const [handle, retired] = [...idle.callbacks].at(-1);
-    const batch = t.mock.method(main.owner.indents.get(editor), "readPage");
+    const batch = t.mock.method(main.owner.editors.get(editor).indents, "readPage");
     editor.getBuffer().insert([1800, 0], "  cut");
     element.getComponent().updateSync();
     assert.ok(!idle.callbacks.has(handle));
@@ -140,7 +196,7 @@ describe("Incremental indentation guides", () => {
     await settled();
     assert.ok(task().startScreenRow > 4500);
     assert.deepEqual(active(), [1]);
-    const cache = main.owner.indents.get(editor);
+    const cache = main.owner.editors.get(editor).indents;
     const read = t.mock.method(cache, "read");
     const batch = t.mock.method(cache, "readPage");
     const measure = t.mock.method(cache, "measure");
@@ -190,7 +246,7 @@ describe("Incremental indentation guides", () => {
     element.setScrollTop(0);
     element.getComponent().updateSync();
     await settled();
-    const cache = main.owner.indents.get(editor);
+    const cache = main.owner.editors.get(editor).indents;
     const gate = Promise.withResolvers();
     const original = cache.readPage.bind(cache);
     let blocked;
@@ -211,6 +267,7 @@ describe("Incremental indentation guides", () => {
       const pending = task();
       assert.equal(pending.guides, null);
       editor.getBuffer().insert([blocked.start + 2, 0], "break\n");
+      assert.ok(pending.controller.signal.aborted, "cancel before another viewport request");
       move(6010);
       move(5999);
       assert.ok(pending.controller.signal.aborted);
@@ -230,6 +287,29 @@ describe("Incremental indentation guides", () => {
     assert.deepEqual(active(), [1]);
   });
 
+  it("only requests missing rows when the viewport moves across cached blank lines", async (t) => {
+    editor.setText("    first\n\n      next\n    last\n".repeat(300));
+    editor.setCursorBufferPosition([4, 4], { autoscroll: false });
+    element.setScrollTop(0);
+    element.getComponent().updateSync();
+    await settled();
+    const cache = main.owner.editors.get(editor).indents;
+    const last = task().source.last;
+    const read = t.mock.method(cache, "read");
+    element.setScrollTop(editor.getLineHeightInPixels() * 2);
+    element.getComponent().updateSync();
+    await settled();
+    assert.ok(task().source.last > last);
+    assert.ok(
+      read.mock.calls.every(({ arguments: [row] }) => row > last),
+      "known depths and blanks stay cached",
+    );
+    assert.deepEqual(active(), [1]);
+    const inner = task().guides.find((g) => g.point.column === 2);
+    assert.equal(inner.point.row, 1);
+    assert.equal(inner.length, 2);
+  });
+
   it("only changes the two affected classes when moving across indentation levels", async (t) => {
     editor.setText("      line\n".repeat(120));
     editor.setCursorBufferPosition([1, 6]);
@@ -238,7 +318,7 @@ describe("Incremental indentation guides", () => {
     assert.deepEqual(active(), [2]);
     const layer = element.querySelector(".indent-guide-layer");
     const nodes = [...layer.children];
-    const read = t.mock.method(main.owner.indents.get(editor), "read");
+    const read = t.mock.method(main.owner.editors.get(editor).indents, "read");
     const observer = new MutationObserver(() => {});
     t.after(() => observer.disconnect());
     observer.observe(layer, { subtree: true, attributes: true, childList: true });
@@ -271,7 +351,7 @@ describe("Incremental indentation guides", () => {
     await settled();
     const node = element.querySelector(".indent-guide-active");
     assert.ok(node);
-    const cache = main.owner.indents.get(editor);
+    const cache = main.owner.editors.get(editor).indents;
     const measure = t.mock.method(cache, "measure");
     for (const row of [1, 2, 1, 2]) {
       editor.getBuffer().insert([row, 0], " ");
@@ -302,7 +382,7 @@ describe("Incremental indentation guides", () => {
     element.setScrollTop(0);
     element.getComponent().updateSync();
     await settled();
-    const cache = main.owner.indents.get(editor);
+    const cache = main.owner.editors.get(editor).indents;
     const read = cache.read;
     const gate = Promise.withResolvers();
     const slow = t.mock.method(cache, "read", (row, options) =>

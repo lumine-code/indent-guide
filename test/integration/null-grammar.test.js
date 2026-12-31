@@ -24,7 +24,7 @@ describe("indent-guide with no grammar", () => {
     });
     editor.setGrammar(lumine.grammars.nullGrammar);
     assert.equal(element.querySelectorAll(".indent-guide").length, 0);
-    assert.equal(main.owner.indents.has(editor), false);
+    assert.ok(!main.owner.editors.get(editor).indents);
     t.mock.method(editor, "lineTextForBufferRow");
     main.updateGuide(editor, element);
     assert.equal(editor.lineTextForBufferRow.mock.callCount(), 0);
@@ -33,6 +33,6 @@ describe("indent-guide with no grammar", () => {
       main.updateGuide(editor, element);
       return element.querySelectorAll(".indent-guide").length > 0;
     });
-    assert.equal(main.owner.indents.has(editor), true);
+    assert.ok(main.owner.editors.get(editor).indents);
   });
 });

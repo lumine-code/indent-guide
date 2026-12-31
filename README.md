@@ -25,11 +25,13 @@ Commands available in `lumine-workspace`:
 
 ## Usage
 
-Only guide rows and indentation levels intersecting the viewport are rendered, with gaps for inline block content. Deep indentation, folds and scrolling beyond browser CSS size limits therefore keep a bounded DOM. Source indentation is read in chunks; unusually long blank runs are resolved cooperatively and cancelled when the document, cursor or viewport changes.
+Blank lines inherit the indentation of the next nonblank line. A blank run at the end of the file has no guides. Inline blocks leave gaps in the guides.
+
+During scrolling, the package keeps extra rows around the viewport so the guides move with the text. In a long block it checks indentation beyond the visible rows in small batches. The active highlight can appear after the lines themselves while that check finishes.
 
 ## Customization
 
-Guides are rendered as `indent-guide` elements layered over the editor. Bundled syntax themes set their base, stack, and active colors through package-specific custom properties, with neutral package fallbacks for other themes. Adjust them in your `styles.css`:
+Set the colors of ordinary guides, enclosing guides and the active guide in your `styles.css`.
 
 ```css
 lumine-text-editor {

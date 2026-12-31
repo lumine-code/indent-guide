@@ -374,7 +374,7 @@ describe("viewport indentation geometry", () => {
     editor.setCursorBufferPosition([0, 4]);
     await ready();
     element.setUpdatedSynchronously(true);
-    const cache = main.owner.indents.get(editor);
+    const cache = main.owner.editors.get(editor).indents;
     const read = cache.read;
     const gate = Promise.withResolvers();
     const slow = t.mock.method(cache, "read", (row, options) =>
@@ -398,7 +398,7 @@ describe("viewport indentation geometry", () => {
     };
     try {
       scroll(1000);
-      const first = main.owner.tasks.get(editor);
+      const first = main.owner.editors.get(editor)?.task;
       assert.equal(first.guides, null);
       const nodes = check();
       await new Promise(requestAnimationFrame);
@@ -408,18 +408,21 @@ describe("viewport indentation geometry", () => {
       assert.ok(first.controller.signal.aborted);
       editor.getBuffer().insert([1002, 4], "x");
       element.getComponent().updateSync();
-      assert.equal(main.owner.tasks.get(editor).guides, null);
+      assert.equal(main.owner.editors.get(editor)?.task.guides, null);
       check().forEach((node, i) => assert.ok(node === nodes[i], "reused visible guide"));
     } finally {
       slow.mock.restore();
       gate.resolve();
     }
-    await conditionPromise(() => main.owner.tasks.get(editor)?.guides, "current cursor context");
+    await conditionPromise(
+      () => main.owner.editors.get(editor)?.task?.guides,
+      "current cursor context",
+    );
     const nodes = check();
     assert.ok(nodes[1].classList.contains("indent-guide-active"));
     editor.getBuffer().insert([500, 0], "x");
     element.getComponent().updateSync();
-    await conditionPromise(() => main.owner.tasks.get(editor)?.guides, "updated context");
+    await conditionPromise(() => main.owner.editors.get(editor)?.task?.guides, "updated context");
     assert.ok(check().every((node) => !node.classList.contains("indent-guide-stack")));
   });
 
@@ -464,7 +467,7 @@ describe("viewport indentation geometry", () => {
     editor.setCursorBufferPosition([1, 4]);
     await ready();
     const previous = [...element.querySelectorAll(".indent-guide")];
-    const cache = main.owner.indents.get(editor);
+    const cache = main.owner.editors.get(editor).indents;
     const read = cache.read;
     const gate = Promise.withResolvers();
     const pending = t.mock.method(cache, "read", (...args) =>
@@ -474,7 +477,7 @@ describe("viewport indentation geometry", () => {
     try {
       editor.setCursorBufferPosition([2, 4], { autoscroll: false });
       main.updateGuide(editor, element);
-      const task = main.owner.tasks.get(editor);
+      const task = main.owner.editors.get(editor)?.task;
       assert.ok(pending.mock.callCount() > 0);
       const current = element.querySelectorAll(".indent-guide");
       assert.equal(current.length, previous.length);
@@ -487,7 +490,10 @@ describe("viewport indentation geometry", () => {
       gate.resolve();
     }
     pane.activateItem(editor);
-    await conditionPromise(() => main.owner.tasks.get(editor)?.guides, "revealed indent guides");
+    await conditionPromise(
+      () => main.owner.editors.get(editor)?.task?.guides,
+      "revealed indent guides",
+    );
     assert.equal(element.querySelectorAll(".indent-guide").length, previous.length);
   });
 
@@ -517,7 +523,7 @@ describe("viewport indentation geometry", () => {
       assert.ok(before < 100);
       main.updateGuide(editor, element, { firstScreenRow: 0, lastScreenRow: 10, scrollLeft: 0 });
       assert.equal(layer.indexedBufferRowCount, before);
-      await conditionPromise(() => main.owner.tasks.get(editor)?.guides, "wrapped guides");
+      await conditionPromise(() => main.owner.editors.get(editor)?.task?.guides, "wrapped guides");
       assert.ok(element.querySelector(".indent-guide-active"));
     }
   });
@@ -530,7 +536,7 @@ describe("viewport indentation geometry", () => {
       editor.setCursorBufferPosition([2, 4]);
       await ready();
       const guides = await conditionPromise(
-        () => main.owner.tasks.get(editor)?.guides,
+        () => main.owner.editors.get(editor)?.task?.guides,
         "last guide",
       );
       assert.deepEqual(
@@ -564,7 +570,7 @@ describe("viewport indentation geometry", () => {
     assert.ok(Number(element.querySelector(".indent-guide").getAttribute("depth")) > 1000);
     editor.setGrammar(lumine.grammars.nullGrammar);
     assert.equal(element.querySelector(".indent-guide-layer"), null);
-    assert.equal(main.owner.tasks.has(editor), false);
+    assert.ok(!main.owner.editors.get(editor).task);
   });
 
   it("projects only visible screen rows across a fold spanning most of the document", async (t) => {
@@ -585,6 +591,6 @@ describe("viewport indentation geometry", () => {
       read.mock.restore();
     }
     assert.ok(editor.getScreenLineCount() < 30);
-    assert.ok(main.owner.indents.get(editor).pages.size < 5);
+    assert.ok(main.owner.editors.get(editor).indents.pages.size < 5);
   });
 });
